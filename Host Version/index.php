@@ -131,11 +131,13 @@ $target = rtrim(BASE_URL, '/') . $path . ($query !== '' ? '?' . $query : '');
 $skipRequest = [
     'host', 'connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'te', 'trailer',
     'transfer-encoding', 'upgrade', 'content-length', 'content-type', 'accept-encoding', 'cookie',
-    'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'expect',
+    'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-real-ip', 'expect',
+    'forwarded', 'via', 'cdn-loop', 'true-client-ip',
 ];
 $forward = [];
 foreach (pg_request_headers() as $name => $value) {
-    if (in_array(strtolower($name), $skipRequest, true)) continue;
+    $lowerName = strtolower($name);
+    if (in_array($lowerName, $skipRequest, true) || strpos($lowerName, 'cf-') === 0) continue;
     $forward[] = $name . ': ' . $value;
 }
 $clientIp = pg_client_ip();

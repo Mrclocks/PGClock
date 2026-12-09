@@ -1,8 +1,5 @@
-Options -Indexes
-DirectoryIndex index.php
-
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteRule ^index\.php$ - [L]
-  RewriteRule ^ index.php [L,QSA]
+  RewriteRule ^ index.php [L]
 </IfModule>
