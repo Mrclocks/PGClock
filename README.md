@@ -46,7 +46,7 @@ wget -qO /tmp/pgclock-install.sh https://raw.githubusercontent.com/Mrclocks/PGCl
 
 ### اسکریپت چه کار می‌کند؟
 
-1. منوی انتخاب نسخه (`Lite` / `PGClock` / `Pro`)
+1. منوی انتخاب نسخه (`Lite` / `PGClock` / `Plus` / `Pro`) و محل نصب (سرور پنل یا هاست)
 2. ذخیرهٔ `index.html` در:
 
 ```text
@@ -62,7 +62,9 @@ SUBSCRIPTION_PAGE_TEMPLATE="subscription/index.html"
 
 4. اجرای `pasarguard restart`
 
-> **پیش‌نیازها:** `wget`، `curl`، `python3`
+> **پیش‌نیازها:** `curl` یا `wget` — و `python3` برای Pro و ساخت پکیج هاست
+>
+> قالب قبلی قبل از جایگزینی در `index.html.bak` ذخیره می‌شود.
 
 ---
 
@@ -93,6 +95,48 @@ SUBSCRIPTION_PAGE_TEMPLATE="subscription/index.html"
 
 ```bash
 sudo pasarguard restart
+```
+
+---
+
+## نصب روی هاست
+
+این قالب روی هاست اشتراکی (cPanel / DirectAdmin و ...) هم قابل نصب است. هاست صفحهٔ اشتراک را نمایش می‌دهد و بقیهٔ درخواست‌ها (اطلاعات کاربر، کانفیگ‌ها، اپلیکیشن‌ها، نمودار مصرف و لینک اشتراک برای اپ‌ها) را به پنل می‌فرستد.
+
+**پیش‌نیاز هاست:** PHP 7 یا بالاتر با افزونهٔ cURL و وب‌سرور Apache یا LiteSpeed (پشتیبانی از `.htaccess`).
+
+### روش ۱ — با اسکریپت
+
+اسکریپت نصب خودکار را اجرا کنید، نسخه را انتخاب کنید و در مرحلهٔ «محل نصب» گزینهٔ **۲) Shared hosting** را بزنید. آدرس پنل پرسیده می‌شود و یک فایل zip آماده در پوشهٔ home ساخته می‌شود؛ آن را در هاست آپلود و Extract کنید.
+
+### روش ۲ — دستی
+
+1. سه فایل پوشهٔ [`Host Version`](Host%20Version) را دانلود کنید: `index.html`، `index.php` و `.htaccess`
+2. در `index.php` آدرس پنل را وارد کنید:
+
+```php
+const BASE_URL = 'https://panel.domain.com:8443';
+```
+
+3. فایل‌ها را در ریشهٔ یک دامنه یا ساب‌دامنه (مثلاً `public_html` مربوط به `sub.domain.com`) آپلود کنید. (`.htaccess` فایل مخفی است؛ مطمئن شوید آپلود شده.)
+4. آدرس `https://sub.domain.com/sub/<token>` را باز کنید.
+
+> **نکته‌ها:**
+> - لینک‌های «افزودن اشتراک» در بخش اپلیکیشن‌ها خودکار به آدرس هاست تبدیل می‌شوند. اگر می‌خواهید لینک اشتراکی که پنل به کاربر می‌دهد هم آدرس هاست باشد، پیشوند آدرس اشتراک را در تنظیمات پنل روی آدرس هاست بگذارید.
+> - IP کاربر و هدرهای دستگاه (HWID) به پنل منتقل می‌شوند.
+> - اگر پنل گواهی SSL معتبر دارد، در `index.php` مقدار `VERIFY_SSL` را `true` کنید.
+
+برای وب‌سرور nginx به‌جای `.htaccess`:
+
+```nginx
+location / {
+    rewrite ^ /index.php last;
+}
+location = /index.php {
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME $document_root/index.php;
+    fastcgi_pass unix:/run/php/php-fpm.sock;
+}
 ```
 
 ---

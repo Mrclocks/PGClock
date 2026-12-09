@@ -1732,6 +1732,18 @@
     return '';
   }
 
+  function parseWireGuardLink(raw) {
+    var rest = String(raw || '').trim().replace(/^wireguard:\/\//i, '');
+    var at = rest.indexOf('@');
+    var cut = rest.search(/[?#]/);
+    var key = '';
+    if (at > -1 && (cut === -1 || at < cut)) {
+      key = rest.slice(0, at);
+      rest = rest.slice(at + 1);
+    }
+    return { key: key, url: new URL('wireguard://wg@' + rest) };
+  }
+
   function wireGuardConf(raw) {
     raw = String(raw || '').trim();
     if (!raw) return '';
@@ -1741,9 +1753,10 @@
     if (decoded) return decoded;
 
     try {
-      var url = new URL(raw);
+      var link = parseWireGuardLink(raw);
+      var url = link.url;
       var params = url.searchParams;
-      var privateKey = normalizeWireGuardKey(decodeUrlValue(url.username || firstParam(params, ['privatekey', 'privateKey', 'private_key'])));
+      var privateKey = normalizeWireGuardKey(decodeUrlValue(link.key) || firstParam(params, ['privatekey', 'privateKey', 'private_key']));
       var publicKey = normalizeWireGuardKey(firstParam(params, ['publickey', 'publicKey', 'public_key', 'peerpublickey', 'peerPublicKey', 'peer_public_key']));
       var endpoint = firstParam(params, ['endpoint']) || url.host;
       var address = firstParam(params, ['address', 'addresses', 'localaddress', 'localAddress', 'local_address', 'ip']);
@@ -1764,9 +1777,10 @@
       if (allowedIps) lines.push('AllowedIPs = ' + allowedIps);
       if (endpoint) lines.push('Endpoint = ' + endpoint);
       if (keepalive) lines.push('PersistentKeepalive = ' + keepalive);
+      if (!privateKey || !publicKey) return '';
       return lines.join('\n') + '\n';
     } catch (e) {
-      return raw;
+      return '';
     }
   }
 
@@ -1778,7 +1792,7 @@
   }
 
   function downloadTextFile(text, filename) {
-    var blob = new Blob([text], { type: 'application/x-wireguard-profile;charset=utf-8' });
+    var blob = new Blob([text], { type: 'application/octet-stream' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
@@ -1791,7 +1805,9 @@
   }
 
   function downloadWireGuardConfig(raw, title) {
-    downloadTextFile(wireGuardConf(raw), wireGuardFileName(title));
+    var conf = wireGuardConf(raw);
+    if (!conf) { toast('کانفیگ WireGuard معتبر نیست'); return; }
+    downloadTextFile(conf, wireGuardFileName(title));
   }
 
   function fetchInfo(ctx) {
@@ -1818,14 +1834,14 @@
   function fetchLinks(ctx) {
     return fetchWithTimeout(ctx.linksUrl, { credentials: 'same-origin' }, 8000, 'Links timeout')
       .then(function (res) {
-        if (!res.ok) return [];
+        if (!res.ok) return null;
         return res.text().then(function (text) {
           return text.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(function (l) {
-            return l && linkType(l) !== 'proxy';
+            return l && (linkType(l) !== 'proxy' || /^(?!https?:)[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(l));
           });
         });
       })
-      .catch(function () { return []; });
+      .catch(function () { return null; });
   }
 
   var usageCtx = null;
@@ -2482,7 +2498,8 @@
 
     var linksPromise = fetchLinks(ctx)
       .then(function (links) {
-        pageData.links = links || [];
+        if (links === null) return;
+        pageData.links = links;
         renderConnections(ctx.subUrl, pageData.links);
       })
       .catch(function () { return []; });
