@@ -8,7 +8,7 @@
 #
 set -euo pipefail
 
-readonly SCRIPT_VERSION="1.6.0"
+readonly SCRIPT_VERSION="1.7.0"
 readonly TARGET_DIR="/var/lib/pasarguard/templates/subscription"
 readonly TARGET_FILE="${TARGET_DIR}/index.html"
 readonly ENV_FILE="/opt/pasarguard/.env"
@@ -49,7 +49,7 @@ CLEANUP_PATHS=()
 cleanup() {
   local p
   for p in "${CLEANUP_PATHS[@]:-}"; do
-    [[ -n "$p" ]] && rm -rf -- "$p"
+    if [[ -n "$p" ]]; then rm -rf -- "$p"; fi
   done
 }
 trap cleanup EXIT
@@ -179,7 +179,8 @@ prepare_template() {
 validate_logo_url() {
   local url="$1"
   [[ -n "$url" ]] || return 0
-  [[ "$url" =~ ^https?://[^[:space:]]+$ ]] || return 1
+  # Subscription pages are served over HTTPS, where browsers block http:// images.
+  [[ "$url" =~ ^https://[^[:space:]]+$ ]] || return 1
   command -v curl >/dev/null 2>&1 || return 0
   curl -fsSL -r 0-0 -o /dev/null --max-time 12 --retry 1 "$url" >/dev/null 2>&1 \
     || curl -fsSIL --max-time 12 "$url" >/dev/null 2>&1
@@ -221,6 +222,9 @@ def js_quote(value: str) -> str:
         .replace('"', '\\"')
         .replace("\r", "")
         .replace("\n", "\\n")
+        .replace("<", "\\u003c")  # "</script>" would end the script block
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
     )
 
 def html_text(value: str) -> str:
@@ -390,6 +394,16 @@ PY
 }
 
 # ---------- panel install ----------
+# Copies $1 to <backup>. The first backup is the user's original file and is never
+# overwritten; later runs save the file they replace as <backup>.prev instead.
+backup_file() {
+  local src="$1"
+  local backup="$2"
+  [[ -e "$backup" ]] && backup="${backup}.prev"
+  cp -p "$src" "$backup"
+  info "Previous $(basename "$src") saved as ${backup}"
+}
+
 configure_env() {
   info "Updating ${ENV_FILE}..."
 
@@ -399,7 +413,7 @@ configure_env() {
 
   if [[ -f "$ENV_FILE" ]]; then
     cp "$ENV_FILE" "$tmp"
-    cp -p "$ENV_FILE" "${ENV_FILE}.pgclock.bak"
+    backup_file "$ENV_FILE" "${ENV_FILE}.pgclock.bak"
   else
     mkdir -p "$(dirname "$ENV_FILE")"
     : > "$tmp"
@@ -461,10 +475,25 @@ restart_pasarguard() {
   fi
 }
 
+# Asks before touching a server that shows no sign of a Pasarguard installation.
+confirm_pasarguard_present() {
+  local answer
+  if [[ -f "$ENV_FILE" ]] || command -v pasarguard >/dev/null 2>&1; then
+    return 0
+  fi
+  warn "Pasarguard was not found on this server (no ${ENV_FILE}, no pasarguard command)."
+  read_tty "$(printf '%b' "${C_BOLD}Install the template here anyway? [y/N]: ${C_RESET}")" answer
+  case "${answer,,}" in
+    y|yes) ;;
+    *) fail "Installation stopped. Nothing was changed." ;;
+  esac
+}
+
 install_on_panel() {
   local edition="$1"
   local tmp
 
+  confirm_pasarguard_present
   [[ -f "$ENV_FILE" ]] || warn "${ENV_FILE} not found. Continuing anyway."
   command -v pasarguard >/dev/null 2>&1 || warn "pasarguard command not found. You may need to restart the service manually."
 
@@ -480,8 +509,7 @@ install_on_panel() {
   chmod 644 "$tmp"
 
   if [[ -f "$TARGET_FILE" ]]; then
-    cp -p "$TARGET_FILE" "${TARGET_FILE}.bak"
-    info "Previous template saved as ${TARGET_FILE}.bak"
+    backup_file "$TARGET_FILE" "${TARGET_FILE}.bak"
   fi
   mv -f "$tmp" "$TARGET_FILE"
   ok "index.html installed"
@@ -506,6 +534,7 @@ install_on_panel() {
 prompt_panel_url() {
   local __var=$1
   local url code
+  PANEL_SSL_VALID=0
   while true; do
     read_tty "$(printf '%b' "${C_BOLD}Pasarguard panel address${C_RESET} (e.g. https://panel.domain.com:8443): ")" url
     url="${url//[[:space:]]/}"
@@ -518,6 +547,8 @@ prompt_panel_url() {
       code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 "$url/" 2>/dev/null || true)"
       if [[ -z "$code" || "$code" == "000" ]]; then
         warn "Could not reach ${url} from this server (the host may still reach it)."
+      elif [[ "$url" == https://* ]] && curl -s -o /dev/null --max-time 10 "$url/" 2>/dev/null; then
+        PANEL_SSL_VALID=1
       fi
     fi
     break
@@ -559,7 +590,7 @@ build_host_package() {
   out_dir="${HOME:-/root}"
   out_file="${out_dir}/pgclock-host-$(edition_slug "$edition")-$(date +%Y%m%d-%H%M%S).zip"
 
-  PANEL_URL="$panel_url" python3 - "$pkg" "$out_file" <<'PY' || fail "Could not build the host package."
+  PANEL_URL="$panel_url" PANEL_SSL_VALID="$PANEL_SSL_VALID" python3 - "$pkg" "$out_file" <<'PY' || fail "Could not build the host package."
 import os
 import re
 import sys
@@ -573,6 +604,8 @@ with open(php_path, "r", encoding="utf-8") as f:
 php, n = re.subn(r"const\s+BASE_URL\s*=\s*'[^']*'\s*;",lambda m: "const BASE_URL = '" + panel + "';", php, count=1)
 if n != 1:
     sys.exit("BASE_URL line not found in index.php")
+if os.environ.get("PANEL_SSL_VALID") == "1":
+    php = re.sub(r"const\s+VERIFY_SSL\s*=\s*false\s*;", "const VERIFY_SSL = true;", php, count=1)
 with open(php_path, "w", encoding="utf-8", newline="") as f:
     f.write(php)
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
@@ -588,6 +621,11 @@ PY
   log_line "  ${C_BOLD}Template:${C_RESET} $(edition_name "$edition")"
   log_line "  ${C_BOLD}Panel:${C_RESET}    ${panel_url}"
   log_line "  ${C_BOLD}File:${C_RESET}     ${out_file}"
+  if [[ "$PANEL_SSL_VALID" == "1" ]]; then
+    log_line "  ${C_BOLD}SSL:${C_RESET}      verified (if the host shows \"Panel is not reachable\", set VERIFY_SSL to false in index.php)"
+  else
+    log_line "  ${C_BOLD}SSL:${C_RESET}      not verified (VERIFY_SSL = false in index.php)"
+  fi
   log_blank
   log_line "  1) Create a domain/subdomain on your host (e.g. sub.domain.com)."
   log_line "  2) Upload the zip to its root folder (public_html) and extract it."

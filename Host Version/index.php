@@ -7,7 +7,8 @@
  * Requirements: Apache/LiteSpeed with mod_rewrite, PHP 7.0+ with cURL.
  *
  *  - Browser visits to /sub/<token> show the template (index.html of this folder).
- *  - Everything else (/info, /apps, /links, /usage, client apps) is proxied to the panel.
+ *  - Other subscription requests (/info, /apps, /links, /usage, client apps) are proxied to the panel.
+ *  - Panel pages (/dashboard, /api, ...) are not reachable through this host.
  */
 
 // ===================== Settings =====================
@@ -52,12 +53,59 @@ function pg_is_https()
     return false;
 }
 
+function pg_ip_in_range($ip, $range)
+{
+    list($network, $bits) = explode('/', $range);
+    $ipBin = @inet_pton($ip);
+    $netBin = @inet_pton($network);
+    if ($ipBin === false || $netBin === false || strlen($ipBin) !== strlen($netBin)) return false;
+    $bytes = intdiv((int)$bits, 8);
+    $rest = (int)$bits % 8;
+    if (substr($ipBin, 0, $bytes) !== substr($netBin, 0, $bytes)) return false;
+    if ($rest === 0) return true;
+    $mask = 0xFF << (8 - $rest) & 0xFF;
+    return (ord($ipBin[$bytes]) & $mask) === (ord($netBin[$bytes]) & $mask);
+}
+
+function pg_is_cloudflare($ip)
+{
+    // https://www.cloudflare.com/ips/
+    $ranges = [
+        '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
+        '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17',
+        '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+        '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32',
+        '2a06:98c0::/29', '2c0f:f248::/32',
+    ];
+    foreach ($ranges as $range) {
+        if (pg_ip_in_range($ip, $range)) return true;
+    }
+    return false;
+}
+
+// Visitor IP. Proxy headers can be sent by anyone, so they count only when the
+// connection really comes from the host's own local proxy or from Cloudflare.
 function pg_client_ip()
 {
-    foreach (['HTTP_CF_CONNECTING_IP', 'HTTP_X_REAL_IP', 'REMOTE_ADDR'] as $key) {
-        if (!empty($_SERVER[$key])) return trim($_SERVER[$key]);
-    }
-    return '';
+    $header = function ($key) {
+        $value = isset($_SERVER[$key]) ? trim($_SERVER[$key]) : '';
+        return filter_var($value, FILTER_VALIDATE_IP) ? $value : '';
+    };
+    $ip = $header('REMOTE_ADDR');
+    $isPublic = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+    if ($ip !== '' && !$isPublic && $header('HTTP_X_REAL_IP') !== '') $ip = $header('HTTP_X_REAL_IP');
+    if (pg_is_cloudflare($ip) && $header('HTTP_CF_CONNECTING_IP') !== '') $ip = $header('HTTP_CF_CONNECTING_IP');
+    return $ip;
+}
+
+// Only subscription URLs (/<sub path>/<token>[/<format>]) may reach the panel.
+function pg_is_subscription_path($path)
+{
+    $decoded = rawurldecode($path);
+    if (preg_match('#[\x00-\x1f\\\\]|//|/\.#', $decoded)) return false;
+    if (preg_match('#^/(?:api|dashboard|docs|redoc|openapi|statics|static|assets)(?:[/.]|$)#i', $decoded)) return false;
+    if (preg_match('#\.(?:js|mjs|css|map|json|html?|php|ico|png|jpe?g|svg|webp|woff2?|ttf|txt|xml|webmanifest)/?$#i', $decoded)) return false;
+    return (bool)preg_match('#^/[^/]+(?:/[^/]+){1,4}/?$#', $decoded);
 }
 
 function pg_rewrite_sub_links($body, $subPath, $publicSub)
@@ -123,6 +171,8 @@ if (
     exit;
 }
 
+if (!pg_is_subscription_path($path)) pg_fail(404, 'Not Found');
+
 if (!function_exists('curl_init')) pg_fail(500, 'PHP cURL extension is not enabled on this host.');
 
 // ---------- proxy to the panel ----------
@@ -130,7 +180,7 @@ $target = rtrim(BASE_URL, '/') . $path . ($query !== '' ? '?' . $query : '');
 
 $skipRequest = [
     'host', 'connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'te', 'trailer',
-    'transfer-encoding', 'upgrade', 'content-length', 'content-type', 'accept-encoding', 'cookie',
+    'transfer-encoding', 'upgrade', 'content-length', 'content-type', 'accept-encoding', 'cookie', 'authorization',
     'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-real-ip', 'expect',
     'forwarded', 'via', 'cdn-loop', 'true-client-ip',
 ];
@@ -142,8 +192,7 @@ foreach (pg_request_headers() as $name => $value) {
 }
 $clientIp = pg_client_ip();
 if ($clientIp !== '') {
-    $chain = isset($_SERVER['HTTP_X_FORWARDED_FOR']) ? trim($_SERVER['HTTP_X_FORWARDED_FOR']) . ', ' : '';
-    $forward[] = 'X-Forwarded-For: ' . $chain . $clientIp;
+    $forward[] = 'X-Forwarded-For: ' . $clientIp;
     $forward[] = 'X-Real-IP: ' . $clientIp;
 }
 $forward[] = 'X-Forwarded-Proto: ' . (pg_is_https() ? 'https' : 'http');
