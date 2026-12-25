@@ -1,5 +1,7 @@
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  # SSL certificate checks (AutoSSL / Let's Encrypt) must reach this host's own files
+  RewriteRule ^\.well-known/ - [L]
   RewriteRule ^index\.php$ - [L]
   RewriteRule ^ index.php [L]
 </IfModule>
